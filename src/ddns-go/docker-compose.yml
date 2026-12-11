@@ -1,0 +1,179 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # ddns-go DDNS updater, packaged
+    # unmodified from the upstream
+    # author's jeessy/ddns-go Docker
+    # Hub image, pinned to the
+    # v6.18.1 tag for amd64 and
+    # arm64 (verified from the
+    # Docker Hub API), not latest.
+    # ddns-go is MIT licensed (see
+    # upstream-LICENSE.txt) and the
+    # ddns-go name is a trademark of
+    # its owner (see the .lang,
+    # disclosed in all 26
+    # languages). One container, one
+    # published port, no external
+    # database: configuration lives
+    # in one YAML file in the app
+    # data folder below. Upstream
+    # also documents a host-network
+    # mode; this package uses the
+    # documented port-publishing
+    # mode instead, so get the
+    # public IP by URL (the default
+    # method), not by NAS network
+    # interface, which the container
+    # cannot see.
+    image: jeessy/ddns-go:v6.18.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # Web configuration UI (port
+    # 9876 inside the container) at
+    # <NAS>:18527. No fixed default
+    # credentials and no
+    # unauthenticated first-run
+    # window: upstream would let
+    # the first visitor set the
+    # login within 30 minutes of
+    # start, so the wrapper below
+    # pre-seeds the configuration
+    # on first start with user
+    # "admin" and a random password
+    # generated into
+    # data/initial-credentials.txt
+    # in the app data folder (mode
+    # 600) before the server ever
+    # listens; ddns-go hashes that
+    # password (bcrypt) into the
+    # config on startup and
+    # notallowwanaccess stays on.
+    # Traffic is plain unencrypted
+    # HTTP; trusted LAN only, never
+    # expose it to the internet.
+    ports:
+      - "18527:9876"
+    # App data folder: config.yaml
+    # holds the login (bcrypt
+    # hash), DNS provider
+    # credentials and domains, and
+    # initial-credentials.txt holds
+    # the generated first password.
+    # Back the whole folder up;
+    # deleting it deletes the
+    # configuration and credentials
+    # (a fresh random password is
+    # generated on the next start).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Configuration by environment
+    # only; no credentials are set
+    # here (the wrapper generates
+    # them). HOME=/data keeps any
+    # home-relative files inside
+    # the app data folder.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+      - HOME=/data
+    # user: "1000:1000" runs the
+    # server unprivileged instead
+    # of the image's default root;
+    # this also limits the optional
+    # get-IP-by-command feature to
+    # uid 1000 inside the
+    # container. No privileged
+    # mode, host networking or
+    # device access is needed.
+    user: "1000:1000"
+    # Third-party connection
+    # disclosure: nothing is
+    # contacted until you configure
+    # a DNS provider; then ddns-go
+    # calls that provider's API
+    # (for example Cloudflare,
+    # Aliyun, Tencent Cloud,
+    # Dnspod, Huawei Cloud, Baidu
+    # Cloud, Porkbun, GoDaddy,
+    # Namecheap, NameSilo, Dynadot,
+    # deSEC or a custom Callback
+    # URL) with the credentials you
+    # enter, and queries the
+    # public-IP lookup URLs you
+    # configure (the web UI offers
+    # api.ipify.org, 4.ipw.cn,
+    # 6.ipw.cn, ddns.oray.com,
+    # ip.3322.net, myip.ipip.net
+    # and similar). An optional
+    # webhook URL you set is called
+    # after updates. No analytics
+    # or telemetry. Privacy: the
+    # login hash, DNS provider
+    # credentials, domains and the
+    # generated password live in
+    # the app data folder on this
+    # NAS; anyone who can read that
+    # folder can read them, so keep
+    # the LAN trusted and back the
+    # folder up. This is disclosed
+    # in the .lang in all 26
+    # languages.
+    # Entrypoint wrapper: if the
+    # config file is missing it
+    # generates a random password,
+    # stores it in
+    # /data/initial-credentials.txt
+    # (mode 600) and pre-seeds
+    # /data/config.yaml (mode 600)
+    # with user admin, that
+    # password and
+    # notallowwanaccess: true, then
+    # execs the upstream binary.
+    # ddns-go bcrypt-hashes the
+    # seeded password into the
+    # config before its web server
+    # starts. Later starts reuse
+    # the config as-is; deleting
+    # config.yaml regenerates a
+    # fresh random password rather
+    # than ever serving the
+    # unauthenticated first-run
+    # setup.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /data
+        conf=/data/config.yaml
+        cred=/data/initial-credentials.txt
+        if [ ! -s "$conf" ]; then
+          pw=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          if [ -z "$pw" ]; then
+            echo "password generation failed; refusing to start" >&2
+            exit 1
+          fi
+          printf 'dnsconf: []\nuser:\n    username: admin\n    password: %s\nwebhook:\n    webhookurl: ""\n    webhookrequestbody: ""\n    webhookheaders: ""\nnotallowwanaccess: true\nlang: en\n' "$pw" > "$conf"
+          chmod 600 "$conf"
+          printf 'USERNAME=admin\nPASSWORD=%s\n' "$pw" > "$cred"
+          chmod 600 "$cred"
+        fi
+        exec /app/ddns-go -l :9876 -f 300 -c /data/config.yaml
+    # Healthcheck: curl (installed
+    # in the upstream image) GETs
+    # the login page on port 9876.
+    # start_period covers
+    # first-start password seeding
+    # and hashing.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9876/login"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 18527
+    protocol: http
